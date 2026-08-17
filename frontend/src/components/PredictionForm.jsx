@@ -181,6 +181,11 @@ function PredictionForm() {
   const [prediction, setPrediction] = useState(null)
   const [submitError, setSubmitError] = useState(null)
 
+  // Separate from submitError: specifically means "no confirmed address
+  // selection", shown right next to the address field rather than as a
+  // generic banner, so the user knows exactly what to fix.
+  const [addressError, setAddressError] = useState(null)
+
   // --- Map / Autocomplete DOM refs ---
   const autocompleteContainerRef = useRef(null)
   const mapContainerRef = useRef(null)
@@ -222,6 +227,7 @@ function PredictionForm() {
       const address = place.formattedAddress || place.displayName || ''
 
       setFormData((previous) => ({ ...previous, address, latitude, longitude }))
+      setAddressError(null)
 
       const position = { lat: latitude, lng: longitude }
       marker.setPosition(position)
@@ -230,11 +236,24 @@ function PredictionForm() {
       map.setZoom(SELECTED_MAP_ZOOM)
     }
 
+    // Fires on every keystroke, but NOT when a suggestion is selected
+    // (gmp-select fires alone, with no accompanying input event) - confirmed
+    // by tracing real events from the widget. So this only ever runs when
+    // the user is editing the text after a prior confirmed selection,
+    // which is exactly when that stale lat/lng must be invalidated.
+    function handleInput() {
+      setFormData((previous) => ({ ...previous, address: '', latitude: null, longitude: null }))
+      setAddressError(null)
+      marker.setVisible(false)
+    }
+
     autocompleteElement.addEventListener('gmp-select', handleSelect)
+    autocompleteElement.addEventListener('input', handleInput)
 
     return () => {
       cancelled = true
       autocompleteElement.removeEventListener('gmp-select', handleSelect)
+      autocompleteElement.removeEventListener('input', handleInput)
       autocompleteContainer.removeChild(autocompleteElement)
       marker.setMap(null)
     }
@@ -250,12 +269,13 @@ function PredictionForm() {
     event.preventDefault()
 
     if (formData.latitude === null || formData.longitude === null) {
-      setSubmitError('Please search for an address and select one of the suggestions before submitting.')
+      setAddressError('Please select an address from the suggestions before submitting.')
       return
     }
 
     setIsSubmitting(true)
     setSubmitError(null)
+    setAddressError(null)
     setPrediction(null)
 
     // Build the JSON body expected by POST /predict, converting the number
@@ -330,6 +350,7 @@ function PredictionForm() {
           <div ref={mapContainerRef} className="map-container" />
 
           {formData.address && <p className="selected-address">Selected: {formData.address}</p>}
+          {addressError && <p className="error-banner address-error">{addressError}</p>}
         </div>
 
         <div className="form-grid">
