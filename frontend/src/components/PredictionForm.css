@@ -16,6 +16,35 @@
   margin-bottom: 32px;
 }
 
+.address-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 24px;
+}
+
+.field-label {
+  font-size: 14px;
+  color: var(--text-h);
+}
+
+.autocomplete-container gmp-place-autocomplete {
+  width: 100%;
+}
+
+.map-container {
+  width: 100%;
+  height: 280px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.selected-address {
+  font-size: 14px;
+  color: var(--text);
+}
+
 .form-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -27,6 +56,44 @@
   .form-grid {
     grid-template-columns: 1fr;
   }
+}
+
+.facilities-section {
+  margin-top: 28px;
+}
+
+.facilities-section h3 {
+  margin: 0 0 12px;
+  font-size: 16px;
+  color: var(--text-h);
+}
+
+.facilities-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px 16px;
+}
+
+@media (max-width: 640px) {
+  .facilities-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+.facility-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.facility-checkbox input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  cursor: pointer;
 }
 
 .field {
@@ -104,10 +171,26 @@
   margin-bottom: 12px;
 }
 
+.result-range-label {
+  font-size: 14px;
+  color: var(--text);
+  margin-bottom: 4px;
+}
+
+.result-range {
+  font-size: 32px;
+}
+
+.result-midpoint {
+  font-size: 14px;
+  color: var(--text);
+  margin-bottom: 16px;
+}
+
 .details-list {
   list-style: none;
   padding: 0;
-  margin: 0;
+  margin: 0 0 16px;
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8px 24px;
@@ -119,4 +202,44 @@
   .details-list {
     grid-template-columns: 1fr;
   }
+}
+
+.amenities-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  text-align: left;
+}
+
+@media (max-width: 640px) {
+  .amenities-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.amenity-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.amenity-label {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text);
+}
+
+.amenity-name {
+  font-size: 15px;
+  color: var(--text-h);
+}
+
+.amenity-distance {
+  font-size: 13px;
+  color: var(--text);
 }
