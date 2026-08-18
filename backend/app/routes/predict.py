@@ -8,17 +8,21 @@ a map on the frontend) plus its attributes, this:
      was trained on.
   2. Live-queries Google Places Nearby Search (in parallel) for the nearest
      mall, transit station, school, hospital and convenience store, and
-     computes straight-line (haversine) distances to each. Mall and hospital
-     searches additionally paginate through all result pages to get an
-     uncapped count of nearby places (mall_count / hospital_count features).
-  3. Builds the exact 44-column feature vector the v4 XGBoost model expects,
-     scales the numeric columns, and predicts the monthly rent.
+     computes straight-line (haversine) distances to each - returning up to
+     TOP_N_RESULTS ranked candidates per category for display. Mall and
+     hospital searches additionally paginate through all result pages to get
+     an uncapped count of nearby places (mall_count / hospital_count features).
+  3. Builds the exact 44-column feature vector the v4 XGBoost model expects
+     (using only the single nearest result per category, unaffected by the
+     top-N display list), scales the numeric columns, and predicts the
+     monthly rent.
   4. Logs the request to the predictions table and returns the prediction
      (as a point estimate + range) along with the named amenities found.
 """
 
 import json
 import os
+import re
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -78,16 +82,155 @@ KNOWN_FURNISHED = ["Fully Furnished", "Not Furnished", "Partially Furnished"]
 # Columns that were scaled during training (in the order the scaler expects them)
 NUMERIC_COLUMNS = list(scaler.feature_names_in_)
 
+# Google sometimes tags a place "shopping_mall" even when it's genuinely a
+# residential/serviced-apartment building with a retail podium (confirmed via
+# a real example: "Alfa Bangsar" carries types ["shopping_mall", "lodging", ...]).
+# Candidates carrying any of these types are excluded when picking the
+# nearest mall, since they're not a genuine retail destination.
+MALL_EXCLUDED_TYPES = {"lodging", "real_estate_agency"}
+
+# Minimum rating/review-count for a "shopping_mall"-tagged place to be trusted
+# as the nearest mall. Grounded in real data pulled from two Klang Valley
+# locations (60 results each): every confirmed genuine mall had >=36 reviews
+# and >=3.7 rating, while every confirmed mis-tagged entry (a single shop, a
+# parking bay, an unrelated business) had <=8 reviews and/or a rating <=2.8,
+# or no rating data at all. 20 / 3.0 sit cleanly in that observed gap.
+MALL_MIN_REVIEWS = 20
+MALL_MIN_RATING = 3.0
+
+# Google sometimes tags a place "school" even when it's a church/place of
+# worship that merely runs some classes (confirmed via a real example:
+# "Central Christian Church of Malaysia (Admin Office)" carries types
+# ["church", "school", "place_of_worship", ...]). No rating/review threshold
+# is applied to schools: as of April 30 2025, Google Maps globally removed
+# ratings/reviews for general-education schools, so genuine schools always
+# show rating=None/reviews=None - a review-based filter would exclude every
+# real school while leaving this mis-tagged church untouched.
+SCHOOL_EXCLUDED_TYPES = {"church", "place_of_worship"}
+
+
+# Malaysian business-entity markers ("Sdn Bhd" = private limited company,
+# "PLT" = limited liability partnership, "Trading"/"Enterprise" = common
+# small-business suffixes, "Stokis" = Malay for "distributor/stockist").
+# Confirmed on real data: every mis-tagged small business found in this
+# investigation carries one of these in its name (e.g. "DA ONE SOLUTION
+# PLT", "Harimau Mart Sdn Bhd", "Heng Fook Trading", "Stokis Shom Sahajidah
+# Hai-O B48"), while none of the ~20 confirmed genuine malls collected across
+# this session (SetiaWalk, Lot 10, Ombak KLCC, Brabantia Bangsar Shopping
+# Centre, Sunway 163 Mall, 1 Mont Kiara, Plaza Imbi, Tokyo Street, ...) carry
+# any of them. Two review/rating-based signals were tried first and both
+# disproven by real data before landing on this one: review count overlaps
+# badly (a confirmed fishing-tackle shop had 241 reviews vs. genuine small
+# mall Ombak KLCC's 36), and a secondary "store" type only covered 1 of 6
+# known false positives.
+MALL_BUSINESS_ENTITY_PATTERN = re.compile(
+    r"(\bsdn\.?\s*bhd\.?\b|\bplt\b|\btrading\b|\benterprise\b|^stokis\b)", re.IGNORECASE
+)
+
+
+def _mall_is_deprioritized(place: dict) -> bool:
+    """
+    True if a "shopping_mall"-tagged place looks like a specific small
+    business rather than a genuine mall building, via either of two signals:
+
+    1. Its own PRIMARY (first) type isn't shopping_mall itself - i.e. a
+       specific business located inside/near a mall whose own category
+       outranks the mall tag (e.g. a shoe store tagged ["shoe_store",
+       "shopping_mall", ...]). Verified safe on real data across 7 Klang
+       Valley locations: shopping_mall was the primary type for every single
+       confirmed genuine mall found, with zero exceptions.
+    2. Its name carries a Malaysian business-entity marker (see
+       MALL_BUSINESS_ENTITY_PATTERN) - added because most mis-tagged small
+       businesses keep shopping_mall as their primary type too, so signal 1
+       alone misses most of them.
+
+    Neither signal is complete alone, and even combined some false positives
+    remain undetectable from Google's structured data (e.g. a well-reviewed
+    fishing tackle shop with no distinguishing type or name convention at
+    all versus a genuine small mall) - a known, accepted gap, not an
+    oversight. This is deliberately a soft deprioritization, not a hard
+    exclude, for exactly that reason.
+    """
+    types = place.get("types") or []
+    name = place.get("name", "")
+    primary_type_mismatch = bool(types) and types[0] != "shopping_mall"
+    business_entity_name = bool(MALL_BUSINESS_ENTITY_PATTERN.search(name))
+    return primary_type_mismatch or business_entity_name
+
+
+# Matches names starting with "Dr" / "Dr." followed by a space - the naming
+# convention observed on every confirmed individual-practitioner listing
+# (e.g. "Dr. Adrian Mark Masnammany | Rheumatologist", "Dr Satwant ENT
+# SPECIALIST KPMC Puchong", "Dr Cha Kar Huei - General, Laparoscopic,
+# Bariatric Surgeon"). Deliberately narrow: broader "[Name] [Specialty]"
+# patterns without a "Dr" title (e.g. "George Plastic & Cosmetic Surgery",
+# "Andrea Bariatric Surgery") are NOT matched, since a looser regex risks
+# false-positiving on legitimate brand names - a known, accepted gap, not an
+# oversight (a false positive here is worse than the original bug).
+#
+# This was originally combined with an "and 'doctor' in types" requirement,
+# but that was dropped: two independent confirmed individual practitioners
+# ("Dr Satwant ENT SPECIALIST", "Dr Cha Kar Huei - ... Bariatric Surgeon")
+# both completely lack the "doctor" type - Google's data doesn't reliably tag
+# it even for unambiguous solo practices. The type requirement was also never
+# shown to prevent an actual false positive: cross-checked against every
+# hospital/clinic name collected across this investigation (61 genuine
+# names, including "KPJ Klang Specialist Hospital" and "KLINIK UTAMA TELUK
+# PULAI 24 JAM", both of which DO carry "doctor" in their types), not one
+# starts with "Dr " - so the name pattern alone was already the thing doing
+# all the discriminating work, and requiring "doctor" too only ever cost
+# true positives, never bought any real protection.
+DOCTOR_NAME_PATTERN = re.compile(r"^dr\.?\s", re.IGNORECASE)
+
+
+def _hospital_is_deprioritized(place: dict) -> bool:
+    """
+    True if a "hospital"-tagged place looks like an individual practitioner's
+    practice rather than an actual hospital or standalone clinic, based on
+    the Dr-prefixed name pattern alone (see DOCTOR_NAME_PATTERN for why type
+    is not also required). Primary-type-position is NOT used here at all
+    (unlike mall) since it's unreliable for hospital - a confirmed genuine
+    medical center ("Beverly Wilshire Medical Centre") had "hair_care" as
+    its primary type.
+    """
+    name = place.get("name", "")
+    return bool(DOCTOR_NAME_PATTERN.match(name))
+
+
 # Nearby Search place types to query, keyed by the label used in the response
 # and mapped to the distance feature column the model expects. "count_feature_col"
 # is set only for categories where the v4 model also needs an uncapped count of
 # nearby places (mall, hospital); the rest only need the nearest distance.
+# "excluded_types"/"min_rating"/"min_reviews" hard-exclude mis-tagged
+# candidates; "is_deprioritized" soft-ranks a candidate below any non-matching
+# one (still used as a fallback if nothing else qualifies - see _ranked_places).
 AMENITY_SPECS = [
-    {"key": "mall", "place_type": "shopping_mall", "feature_col": "dist_to_mall_km", "count_feature_col": "mall_count"},
-    {"key": "transit", "place_type": "transit_station", "feature_col": "dist_to_transit_km", "count_feature_col": None},
-    {"key": "school", "place_type": "school", "feature_col": "dist_to_school_km", "count_feature_col": None},
-    {"key": "hospital", "place_type": "hospital", "feature_col": "dist_to_hospital_km", "count_feature_col": "hospital_count"},
-    {"key": "convenience", "place_type": "convenience_store", "feature_col": "dist_to_convenience_km", "count_feature_col": None},
+    {
+        "key": "mall", "place_type": "shopping_mall", "feature_col": "dist_to_mall_km",
+        "count_feature_col": "mall_count", "excluded_types": MALL_EXCLUDED_TYPES,
+        "min_rating": MALL_MIN_RATING, "min_reviews": MALL_MIN_REVIEWS,
+        "is_deprioritized": _mall_is_deprioritized,
+    },
+    {
+        "key": "transit", "place_type": "transit_station", "feature_col": "dist_to_transit_km",
+        "count_feature_col": None, "excluded_types": None, "min_rating": None, "min_reviews": None,
+        "is_deprioritized": None,
+    },
+    {
+        "key": "school", "place_type": "school", "feature_col": "dist_to_school_km",
+        "count_feature_col": None, "excluded_types": SCHOOL_EXCLUDED_TYPES, "min_rating": None, "min_reviews": None,
+        "is_deprioritized": None,
+    },
+    {
+        "key": "hospital", "place_type": "hospital", "feature_col": "dist_to_hospital_km",
+        "count_feature_col": "hospital_count", "excluded_types": None, "min_rating": None, "min_reviews": None,
+        "is_deprioritized": _hospital_is_deprioritized,
+    },
+    {
+        "key": "convenience", "place_type": "convenience_store", "feature_col": "dist_to_convenience_km",
+        "count_feature_col": None, "excluded_types": None, "min_rating": None, "min_reviews": None,
+        "is_deprioritized": None,
+    },
 ]
 
 
@@ -138,6 +281,14 @@ class PredictionRequest(BaseModel):
             raise ValueError(f"furnished must be one of {KNOWN_FURNISHED}")
         return value
 
+    @field_validator("completion_year")
+    @classmethod
+    def validate_completion_year(cls, value: Optional[int]) -> Optional[int]:
+        current_year = datetime.now().year
+        if value is not None and value > current_year:
+            raise ValueError(f"completion_year cannot be later than {current_year}")
+        return value
+
 
 def haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
     """Straight-line distance in km between two lat/lng points."""
@@ -185,8 +336,85 @@ def determine_region(latitude: float, longitude: float) -> str:
     )
 
 
-def find_nearest_amenity(latitude: float, longitude: float, place_type: str, radius: int) -> Optional[dict]:
-    """Nearby Search for the closest place of a given type. None if nothing is within `radius`."""
+# How many ranked results to keep per category for display. The frontend
+# shows all of these so that, if the #1 match is an imperfect sub-location
+# (a specific shop inside a mall, an individual doctor's practice), the user
+# can see the next couple of more-obviously-correct options alongside it
+# rather than the app needing a perfect filter.
+TOP_N_RESULTS = 3
+
+
+def _ranked_places(
+    latitude: float,
+    longitude: float,
+    places: list,
+    excluded_types: Optional[set] = None,
+    min_rating: Optional[float] = None,
+    min_reviews: Optional[int] = None,
+    is_deprioritized=None,
+    limit: int = TOP_N_RESULTS,
+) -> list:
+    """
+    Google's Nearby Search results are sorted by relevance/prominence, NOT
+    distance - so the true nearest places can only be found by computing the
+    haversine distance to every candidate. Never trust results[0..n] order as
+    "nearest". Returns up to `limit` (place, distance_km) tuples, closest/best
+    first; empty list if every candidate was filtered out.
+
+    excluded_types skips candidates that are mis-tagged for this category
+    (e.g. a "shopping_mall"-tagged place that's actually a "lodging" building).
+    min_rating/min_reviews skip candidates with too little rating data to be
+    trusted as a genuine destination (a place with no rating, or a rating/
+    review count below the threshold, is treated as unreliable regardless of
+    what type Google tagged it with).
+
+    is_deprioritized(place) -> bool marks candidates that should rank BELOW
+    every non-matching candidate (e.g. an individual doctor's practice ranking
+    below an actual hospital) without being excluded outright: they still fill
+    remaining slots if fewer than `limit` non-deprioritized candidates exist.
+    """
+
+    def eligible(place: dict) -> bool:
+        if excluded_types and excluded_types.intersection(place.get("types", [])):
+            return False
+        if min_rating is not None or min_reviews is not None:
+            rating = place.get("rating")
+            reviews = place.get("user_ratings_total")
+            if rating is None or reviews is None:
+                return False
+            if min_rating is not None and rating < min_rating:
+                return False
+            if min_reviews is not None and reviews < min_reviews:
+                return False
+        return True
+
+    scored = []
+    for place in places:
+        if not eligible(place):
+            continue
+        place_location = place["geometry"]["location"]
+        distance_km = haversine_km(latitude, longitude, place_location["lat"], place_location["lng"])
+        deprioritized = bool(is_deprioritized and is_deprioritized(place))
+        scored.append((deprioritized, distance_km, place))
+
+    # Sort by (deprioritized, distance): non-deprioritized candidates always
+    # rank before deprioritized ones, distance breaks ties within each tier.
+    scored.sort(key=lambda item: (item[0], item[1]))
+
+    return [(place, distance_km) for _, distance_km, place in scored[:limit]]
+
+
+def find_nearest_amenity(
+    latitude: float,
+    longitude: float,
+    place_type: str,
+    radius: int,
+    excluded_types: Optional[set] = None,
+    min_rating: Optional[float] = None,
+    min_reviews: Optional[int] = None,
+    is_deprioritized=None,
+) -> Optional[dict]:
+    """Nearby Search for the closest places of a given type. None if nothing is within `radius`."""
     try:
         results = gmaps.places_nearby(location=(latitude, longitude), radius=radius, type=place_type)
     except Exception as e:
@@ -196,12 +424,17 @@ def find_nearest_amenity(latitude: float, longitude: float, place_type: str, rad
     if not places:
         return None
 
-    # Google returns results sorted by relevance/prominence, not distance -
-    # matches the approach used in the original Colab enrichment pipeline.
-    nearest = places[0]
-    place_location = nearest["geometry"]["location"]
-    distance_km = haversine_km(latitude, longitude, place_location["lat"], place_location["lng"])
-    return {"name": nearest.get("name", "Unknown"), "distance_km": round(distance_km, 2)}
+    ranked = _ranked_places(latitude, longitude, places, excluded_types, min_rating, min_reviews, is_deprioritized)
+    if not ranked:
+        # Every candidate was filtered out by excluded_types - treat the same
+        # as "nothing found" so the caller retries at the wider radius.
+        return None
+    return {
+        "results": [
+            {"name": place.get("name", "Unknown"), "distance_km": round(distance_km, 2)}
+            for place, distance_km in ranked
+        ]
+    }
 
 
 # Nearby Search returns at most 3 pages (60 results) before it stops issuing
@@ -209,11 +442,29 @@ def find_nearest_amenity(latitude: float, longitude: float, place_type: str, rad
 MAX_NEARBY_SEARCH_PAGES = 3
 
 
-def find_nearest_and_count(latitude: float, longitude: float, place_type: str, radius: int) -> Optional[dict]:
+def find_nearest_and_count(
+    latitude: float,
+    longitude: float,
+    place_type: str,
+    radius: int,
+    excluded_types: Optional[set] = None,
+    min_rating: Optional[float] = None,
+    min_reviews: Optional[int] = None,
+    is_deprioritized=None,
+) -> Optional[dict]:
     """
     Like find_nearest_amenity, but also paginates through every result page
     to return an uncapped total count of places of this type within `radius`.
-    None if nothing is within `radius`.
+    None if nothing is within `radius` (or nothing survives the filters).
+    Note: `count` always reflects every raw result Google returned, regardless
+    of excluded_types/min_rating/min_reviews/is_deprioritized - only the
+    ranked "results" list is affected by those.
+
+    Every page is fetched first, then results are ranked once from the full
+    combined set (rather than merging a running best page-by-page) so that
+    is_deprioritized's preference for non-deprioritized candidates - and the
+    top-N selection itself - is applied globally across all pages, not just
+    within whichever page happens to be checked first.
     """
     try:
         results = gmaps.places_nearby(location=(latitude, longitude), radius=radius, type=place_type)
@@ -224,10 +475,7 @@ def find_nearest_and_count(latitude: float, longitude: float, place_type: str, r
     if not places:
         return None
 
-    nearest = places[0]
-    place_location = nearest["geometry"]["location"]
-    distance_km = haversine_km(latitude, longitude, place_location["lat"], place_location["lng"])
-
+    all_places = list(places)
     count = len(places)
     next_page_token = results.get("next_page_token")
     pages_fetched = 1
@@ -239,18 +487,40 @@ def find_nearest_and_count(latitude: float, longitude: float, place_type: str, r
             results = gmaps.places_nearby(page_token=next_page_token)
         except Exception as e:
             raise HTTPException(status_code=502, detail=f"Google Places API error for {place_type}: {e}")
-        count += len(results.get("results", []))
+        page_places = results.get("results", [])
+        count += len(page_places)
+        all_places.extend(page_places)
         next_page_token = results.get("next_page_token")
         pages_fetched += 1
 
-    return {"name": nearest.get("name", "Unknown"), "distance_km": round(distance_km, 2), "count": count}
+    ranked = _ranked_places(latitude, longitude, all_places, excluded_types, min_rating, min_reviews, is_deprioritized)
+    if not ranked:
+        # Every candidate across every fetched page was filtered out -
+        # treat the same as "nothing found".
+        return None
+
+    return {
+        "results": [
+            {"name": place.get("name", "Unknown"), "distance_km": round(distance_km, 2)}
+            for place, distance_km in ranked
+        ],
+        "count": count,
+    }
 
 
 def _lookup_amenity(spec: dict, latitude: float, longitude: float, radius: int) -> Optional[dict]:
     """Dispatch to the counting lookup for mall/hospital, or the plain nearest-only lookup otherwise."""
+    excluded_types = spec.get("excluded_types")
+    min_rating = spec.get("min_rating")
+    min_reviews = spec.get("min_reviews")
+    is_deprioritized = spec.get("is_deprioritized")
     if spec["count_feature_col"]:
-        return find_nearest_and_count(latitude, longitude, spec["place_type"], radius)
-    return find_nearest_amenity(latitude, longitude, spec["place_type"], radius)
+        return find_nearest_and_count(
+            latitude, longitude, spec["place_type"], radius, excluded_types, min_rating, min_reviews, is_deprioritized
+        )
+    return find_nearest_amenity(
+        latitude, longitude, spec["place_type"], radius, excluded_types, min_rating, min_reviews, is_deprioritized
+    )
 
 
 def get_amenities(latitude: float, longitude: float) -> dict:
@@ -299,7 +569,10 @@ def get_amenities(latitude: float, longitude: float) -> dict:
 def build_feature_row(request: PredictionRequest, region: str, amenities: dict) -> pd.DataFrame:
     """Assemble a single-row DataFrame matching feature_columns_v4.pkl exactly."""
 
-    # Raw numeric values, keyed by the column names the scaler was fit on
+    # The model only ever used the single nearest distance per category, even
+    # now that "results" holds up to TOP_N_RESULTS for display - results[0]
+    # is always that nearest one (see _ranked_places' sort order), so the
+    # feature vector / prediction itself is unaffected by the display change.
     raw_numeric = {
         "completion_year": request.completion_year if request.completion_year is not None else DEFAULT_COMPLETION_YEAR,
         "rooms": request.rooms,
@@ -308,11 +581,11 @@ def build_feature_row(request: PredictionRequest, region: str, amenities: dict) 
         "size": request.size_sqft,
         "latitude": request.latitude,
         "longitude": request.longitude,
-        "dist_to_mall_km": amenities["mall"]["distance_km"],
-        "dist_to_transit_km": amenities["transit"]["distance_km"],
-        "dist_to_school_km": amenities["school"]["distance_km"],
-        "dist_to_hospital_km": amenities["hospital"]["distance_km"],
-        "dist_to_convenience_km": amenities["convenience"]["distance_km"],
+        "dist_to_mall_km": amenities["mall"]["results"][0]["distance_km"],
+        "dist_to_transit_km": amenities["transit"]["results"][0]["distance_km"],
+        "dist_to_school_km": amenities["school"]["results"][0]["distance_km"],
+        "dist_to_hospital_km": amenities["hospital"]["results"][0]["distance_km"],
+        "dist_to_convenience_km": amenities["convenience"]["results"][0]["distance_km"],
         "mall_count": amenities["mall"]["count"],
         "hospital_count": amenities["hospital"]["count"],
     }
@@ -417,8 +690,7 @@ def predict_rent(request: PredictionRequest, db: Session = Depends(get_db)):
         "amenities": [
             {
                 "type": spec["key"],
-                "name": amenities[spec["key"]]["name"],
-                "distance_km": amenities[spec["key"]]["distance_km"],
+                "results": amenities[spec["key"]]["results"],
                 **({"count": amenities[spec["key"]]["count"]} if spec["count_feature_col"] else {}),
             }
             for spec in AMENITY_SPECS

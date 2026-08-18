@@ -443,7 +443,7 @@ function PredictionForm() {
               value={formData.completion_year}
               onChange={handleChange}
               min="1950"
-              max="2100"
+              max={new Date().getFullYear()}
               placeholder="e.g. 2018"
             />
           </label>
@@ -495,13 +495,17 @@ function PredictionForm() {
               <div className="amenity-card" key={amenity.type}>
                 <span className="amenity-label">
                   {AMENITY_LABELS[amenity.type] ?? amenity.type}
-                </span>
-                <span className="amenity-name">{amenity.name}</span>
-                <span className="amenity-distance">
-                  {amenity.distance_km} km
                   {typeof amenity.count === 'number' &&
-                    ` · ${formatAmenityCount(amenity.count)} nearby`}
+                    ` (${formatAmenityCount(amenity.count)} nearby)`}
                 </span>
+                <ol className="amenity-results">
+                  {amenity.results.map((result, index) => (
+                    <li key={`${result.name}-${index}`}>
+                      <span className="amenity-name">{result.name}</span>
+                      <span className="amenity-distance">{result.distance_km} km</span>
+                    </li>
+                  ))}
+                </ol>
               </div>
             ))}
           </div>

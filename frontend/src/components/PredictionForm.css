@@ -234,12 +234,33 @@
   color: var(--text);
 }
 
+.amenity-results {
+  list-style: decimal;
+  margin: 4px 0 0;
+  padding: 0 0 0 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.amenity-results li {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+
 .amenity-name {
-  font-size: 15px;
+  font-size: 14px;
   color: var(--text-h);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 
 .amenity-distance {
   font-size: 13px;
   color: var(--text);
+  flex-shrink: 0;
 }
