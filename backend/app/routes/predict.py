@@ -36,7 +36,7 @@ import joblib
 import pandas as pd
 from dotenv import load_dotenv
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -68,6 +68,21 @@ WIDE_SEARCH_RADIUS_M = 20000
 
 # Used to fill in completion_year when the caller doesn't provide one.
 DEFAULT_COMPLETION_YEAR = 2015
+
+# The training data's actual completion_year minimum (ml_pipeline/data/
+# final_enriched_rental_data.csv) - not a guessed round number.
+COMPLETION_YEAR_MIN = 1977
+
+# Realistic bounds for property attributes, rejecting nonsense input
+# server-side even if the frontend is bypassed (defense-in-depth, same
+# pattern as completion_year). size_sqft is buffered slightly beyond the
+# training data's actual cleaned range (320-1433 sqft) so genuinely real
+# properties just outside that exact range aren't blocked. Mirrored in
+# frontend/src/components/PredictionForm.jsx.
+ROOMS_MIN, ROOMS_MAX = 0, 10
+BATHROOM_MIN, BATHROOM_MAX = 1, 10
+PARKING_MIN, PARKING_MAX = 0, 10
+SIZE_SQFT_MIN, SIZE_SQFT_MAX = 300, 1500
 
 # The exact categories seen during training, used to validate user input and
 # to build one-hot columns the same way pandas get_dummies(drop_first=True) did.
@@ -239,12 +254,12 @@ class PredictionRequest(BaseModel):
     latitude: float
     longitude: float
     property_type: str
-    rooms: int
-    bathroom: int
-    parking: int
-    size_sqft: float
+    rooms: int = Field(ge=ROOMS_MIN, le=ROOMS_MAX)
+    bathroom: int = Field(ge=BATHROOM_MIN, le=BATHROOM_MAX)
+    parking: int = Field(ge=PARKING_MIN, le=PARKING_MAX)
+    size_sqft: float = Field(ge=SIZE_SQFT_MIN, le=SIZE_SQFT_MAX)
     furnished: str
-    completion_year: Optional[int] = None
+    completion_year: Optional[int] = Field(default=None, ge=COMPLETION_YEAR_MIN)
 
     # 19 facility flags, each defaulting to False if the caller omits it
     has_security: bool = False

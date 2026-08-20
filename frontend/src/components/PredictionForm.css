@@ -1,31 +1,99 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+
+/*
+ * Dark theme, scoped entirely to this component: redefining the SAME custom
+ * property names the global index.css defines on :root (--bg, --text,
+ * --text-h, --border, --accent, --accent-bg, --accent-border, --shadow)
+ * locally on .prediction-form-wrapper overrides them for every element in
+ * this subtree, without touching index.css - the rest of the app (should
+ * more pages ever exist) is unaffected, and this component always renders
+ * dark regardless of the visitor's OS light/dark preference.
+ */
 .prediction-form-wrapper {
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial,
+    sans-serif;
+
+  --bg: #0f1117;
+  --surface: #1a1c25;
+  --border: #2e313d;
+  --text: #a6acbb;
+  --text-h: #f5f6fa;
+  --accent: #c084fc;
+  --accent-strong: #a855f7;
+  --accent-bg: rgba(192, 132, 252, 0.16);
+  --accent-border: rgba(192, 132, 252, 0.45);
+  --shadow: 0 20px 40px -14px rgba(0, 0, 0, 0.55), 0 8px 18px -10px rgba(0, 0, 0, 0.4);
+  --error: #f87171;
+  --error-bg: rgba(248, 113, 113, 0.12);
+  --error-border: rgba(248, 113, 113, 0.35);
+  --info: #7dd3fc;
+  --info-bg: rgba(56, 189, 248, 0.12);
+  --info-border: rgba(125, 211, 252, 0.35);
+
   width: 100%;
-  max-width: 720px;
+  max-width: 1520px;
+  min-height: 100vh;
   margin: 0 auto;
-  padding: 40px 20px 64px;
+  padding: 56px 48px 96px;
   box-sizing: border-box;
   text-align: left;
+  font-family: var(--font-sans);
+  background: var(--bg);
+  color: var(--text);
+}
+
+@media (max-width: 640px) {
+  .prediction-form-wrapper {
+    padding: 32px 20px 64px;
+  }
 }
 
 .prediction-form-wrapper h1 {
   text-align: center;
+  font-family: var(--font-sans);
+  font-weight: 800;
+  font-size: 64px;
+  letter-spacing: -2px;
+  color: var(--text-h);
+}
+
+@media (max-width: 640px) {
+  .prediction-form-wrapper h1 {
+    font-size: 38px;
+    letter-spacing: -1px;
+  }
 }
 
 .subtitle {
   text-align: center;
-  margin-bottom: 32px;
+  margin: 0 auto 44px;
+  max-width: 520px;
+  font-size: 17px;
+  line-height: 1.6;
+  color: var(--text);
 }
+
+/* --- Address / map card --- */
 
 .address-section {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin-bottom: 24px;
+  gap: 14px;
+  margin-bottom: 44px;
+  padding: 28px;
+  border-radius: 18px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  box-sizing: border-box;
 }
 
 .field-label {
-  font-size: 14px;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
   color: var(--text-h);
+  text-transform: uppercase;
 }
 
 .autocomplete-container gmp-place-autocomplete {
@@ -34,59 +102,153 @@
 
 .map-container {
   width: 100%;
-  height: 280px;
-  border-radius: 8px;
+  height: 360px;
+  border-radius: 14px;
   border: 1px solid var(--border);
   overflow: hidden;
 }
 
 .selected-address {
-  font-size: 14px;
+  font-size: 14.5px;
   color: var(--text);
+  padding-top: 2px;
+}
+
+/* --- Property details | Facilities, side by side on wide screens --- */
+
+.details-columns {
+  display: grid;
+  grid-template-columns: 1.2fr 0.8fr;
+  gap: 20px 64px;
+  align-items: start;
+  margin-bottom: 44px;
+}
+
+@media (max-width: 860px) {
+  .details-columns {
+    grid-template-columns: 1fr;
+    gap: 40px;
+  }
 }
 
 .form-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 16px 20px;
+  gap: 22px 28px;
 }
 
-/* Stack fields into a single column on narrow/mobile screens */
-@media (max-width: 640px) {
+@media (max-width: 480px) {
   .form-grid {
     grid-template-columns: 1fr;
   }
 }
 
-.facilities-section {
-  margin-top: 28px;
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--text-h);
+  position: relative;
 }
 
+.field > span {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--text-h);
+}
+
+.field select,
+.field input {
+  font: inherit;
+  font-family: var(--font-sans);
+  font-size: 15px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text-h);
+  box-sizing: border-box;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.field select:hover,
+.field input:hover {
+  border-color: var(--accent-border);
+}
+
+.field select:focus,
+.field input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-bg);
+}
+
+/* Neutralize any default browser :invalid/:out-of-range styling so a field
+   that fails HTML constraints never looks like an error state on its own -
+   our own JS-driven validation (submitError / field-notice) owns that
+   messaging instead. */
+.field select:invalid,
+.field input:invalid,
+.field input:out-of-range {
+  border-color: var(--border);
+  color: var(--text-h);
+  box-shadow: none;
+}
+
+.field-notice {
+  font-size: 12.5px;
+  color: var(--info);
+  background: var(--info-bg);
+  border: 1px solid var(--info-border);
+  border-radius: 8px;
+  padding: 6px 10px;
+  animation: notice-fade-in 0.2s ease;
+}
+
+@keyframes notice-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* --- Facilities --- */
+
 .facilities-section h3 {
-  margin: 0 0 12px;
-  font-size: 16px;
+  margin: 0 0 16px;
+  font-size: 17px;
+  font-weight: 700;
+  font-family: var(--font-sans);
   color: var(--text-h);
 }
 
 .facilities-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 10px 16px;
-}
-
-@media (max-width: 640px) {
-  .facilities-grid {
-    grid-template-columns: repeat(2, 1fr);
-  }
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px 14px;
 }
 
 .facility-checkbox {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   font-size: 14px;
   color: var(--text);
   cursor: pointer;
+  padding: 9px 12px;
+  border-radius: 8px;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.facility-checkbox:hover {
+  background: var(--accent-bg);
+  color: var(--text-h);
 }
 
 .facility-checkbox input {
@@ -94,108 +256,122 @@
   height: 16px;
   accent-color: var(--accent);
   cursor: pointer;
+  flex-shrink: 0;
 }
 
-.field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: 14px;
-  color: var(--text-h);
-}
-
-.field select,
-.field input {
-  font: inherit;
-  padding: 10px 12px;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  background: var(--bg);
-  color: var(--text-h);
-  box-sizing: border-box;
-}
-
-.field select:focus,
-.field input:focus {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
+/* --- Submit --- */
 
 .submit-button {
-  margin-top: 28px;
+  margin-top: 8px;
   width: 100%;
   font: inherit;
+  font-family: var(--font-sans);
+  font-weight: 700;
   font-size: 16px;
-  padding: 12px 20px;
-  border-radius: 8px;
+  letter-spacing: 0.01em;
+  padding: 15px 20px;
+  border-radius: 12px;
   border: none;
-  color: white;
+  color: #150a1f;
   background: var(--accent);
   cursor: pointer;
-  transition: opacity 0.2s;
+  box-shadow: 0 8px 24px var(--accent-bg);
+  transition: opacity 0.2s ease, transform 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
 }
 
 .submit-button:hover:not(:disabled) {
-  opacity: 0.9;
+  background: var(--accent-strong);
+  transform: translateY(-1px);
+  box-shadow: 0 10px 28px var(--accent-bg);
+}
+
+.submit-button:active:not(:disabled) {
+  transform: translateY(0);
 }
 
 .submit-button:disabled {
   cursor: not-allowed;
-  opacity: 0.6;
+  opacity: 0.5;
+  box-shadow: none;
 }
 
 .status-message {
   margin-top: 16px;
   text-align: center;
+  color: var(--text);
 }
 
 .error-banner {
   margin-top: 16px;
   padding: 12px 16px;
-  border-radius: 6px;
-  background: rgba(220, 53, 69, 0.1);
-  color: #dc3545;
-  border: 1px solid rgba(220, 53, 69, 0.3);
+  border-radius: 10px;
+  background: var(--error-bg);
+  color: var(--error);
+  border: 1px solid var(--error-border);
+  font-size: 14px;
 }
 
+/* --- Result card --- */
+
 .result-card {
-  margin-top: 32px;
-  padding: 24px;
-  border-radius: 10px;
-  border: 1px solid var(--border);
+  margin-top: 44px;
+  padding: 32px;
+  border-radius: 20px;
+  border: 1px solid var(--accent-border);
   background: var(--accent-bg);
+  box-shadow: var(--shadow);
   text-align: center;
+}
+
+@media (max-width: 640px) {
+  .result-card {
+    padding: 22px;
+  }
 }
 
 .result-card h2 {
   margin-bottom: 12px;
+  font-family: var(--font-sans);
+  font-weight: 800;
+  color: var(--text-h);
 }
 
 .result-range-label {
-  font-size: 14px;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
   color: var(--text);
-  margin-bottom: 4px;
+  margin-bottom: 8px;
 }
 
 .result-range {
-  font-size: 32px;
+  font-size: 42px;
+  color: var(--accent);
+}
+
+@media (max-width: 640px) {
+  .result-range {
+    font-size: 30px;
+  }
 }
 
 .result-midpoint {
-  font-size: 14px;
+  font-size: 15px;
   color: var(--text);
-  margin-bottom: 16px;
+  margin-bottom: 24px;
 }
 
 .details-list {
   list-style: none;
   padding: 0;
-  margin: 0 0 16px;
+  margin: 0 0 28px;
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8px 24px;
   text-align: left;
   color: var(--text);
+  font-size: 14.5px;
 }
 
 @media (max-width: 640px) {
@@ -204,54 +380,93 @@
   }
 }
 
-.amenities-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
+/* --- Amenities: one clean card per category, a colored dot for quick
+   visual scanning, and each result on its own divided line --- */
+
+.amenities-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
   text-align: left;
 }
 
-@media (max-width: 640px) {
-  .amenities-grid {
-    grid-template-columns: 1fr;
-  }
+.amenity-row {
+  padding: 22px 26px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--surface);
 }
 
-.amenity-card {
+.amenity-row-header {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 10px 14px;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  background: var(--bg);
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.amenity-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.amenity-dot--mall {
+  background: #c084fc;
+}
+.amenity-dot--transit {
+  background: #60a5fa;
+}
+.amenity-dot--school {
+  background: #fbbf24;
+}
+.amenity-dot--hospital {
+  background: #34d399;
+}
+.amenity-dot--convenience {
+  background: #fb923c;
 }
 
 .amenity-label {
-  font-size: 12px;
+  font-size: 12.5px;
+  font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.05em;
+  color: var(--text-h);
+}
+
+.amenity-count {
+  margin-left: auto;
+  font-size: 12.5px;
   color: var(--text);
 }
 
 .amenity-results {
-  list-style: decimal;
-  margin: 4px 0 0;
-  padding: 0 0 0 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
 }
 
 .amenity-results li {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
-  gap: 8px;
+  gap: 20px;
+  padding: 11px 0;
+  border-top: 1px solid var(--border);
+}
+
+.amenity-results li:first-child {
+  border-top: none;
+  padding-top: 0;
+}
+
+.amenity-results li:last-child {
+  padding-bottom: 0;
 }
 
 .amenity-name {
-  font-size: 14px;
+  font-size: 15px;
   color: var(--text-h);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -260,7 +475,7 @@
 }
 
 .amenity-distance {
-  font-size: 13px;
+  font-size: 13.5px;
   color: var(--text);
   flex-shrink: 0;
 }

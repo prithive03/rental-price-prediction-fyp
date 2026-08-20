@@ -65,6 +65,39 @@ const DEFAULT_MAP_CENTER = { lat: 3.1579, lng: 101.7116 }
 const DEFAULT_MAP_ZOOM = 11
 const SELECTED_MAP_ZOOM = 16
 
+// The training data's actual completion_year minimum (ml_pipeline/data/
+// final_enriched_rental_data.csv) - not a guessed round number.
+const COMPLETION_YEAR_MIN = 1977
+
+// Realistic bounds for property attributes, rejecting nonsense input before
+// it ever reaches the model. size_sqft is buffered slightly beyond the
+// training data's actual cleaned range (320-1433 sqft) so genuinely real
+// properties just outside that exact range aren't blocked, while values
+// like "1 sqft" still are. Mirrored server-side in predict.py.
+const ROOMS_MIN = 0
+const ROOMS_MAX = 10
+const BATHROOM_MIN = 1
+const BATHROOM_MAX = 10
+const PARKING_MIN = 0
+const PARKING_MAX = 10
+const SIZE_SQFT_MIN = 300
+const SIZE_SQFT_MAX = 1500
+
+// Returns a clear message if `value` falls outside [min, max], else null.
+function validateRange(value, min, max, label, unit = '') {
+  // The form uses noValidate, so an empty required field is no longer
+  // caught by the browser automatically - check for it explicitly here.
+  if (value === '') return `${label} is required`
+  const numericValue = Number(value)
+  if (numericValue < min) return `${label} must be at least ${min}${unit}`
+  if (numericValue > max) return `${label} must be at most ${max}${unit}`
+  return null
+}
+
+// How long the size_sqft auto-correction notice stays visible before
+// clearing itself (it's informational, not blocking, so it shouldn't linger).
+const SIZE_NOTICE_DURATION_MS = 4000
+
 // The values a fresh, empty form should start with.
 const INITIAL_FORM_DATA = {
   address: '',
@@ -186,6 +219,17 @@ function PredictionForm() {
   // generic banner, so the user knows exactly what to fix.
   const [addressError, setAddressError] = useState(null)
 
+  // Informational-only: shown briefly when size_sqft gets auto-clamped on
+  // blur, so the user knows their input was silently corrected rather than
+  // wondering why the number changed. Never blocks submission.
+  const [sizeNotice, setSizeNotice] = useState(null)
+
+  useEffect(() => {
+    if (!sizeNotice) return
+    const timeoutId = setTimeout(() => setSizeNotice(null), SIZE_NOTICE_DURATION_MS)
+    return () => clearTimeout(timeoutId)
+  }, [sizeNotice])
+
   // --- Map / Autocomplete DOM refs ---
   const autocompleteContainerRef = useRef(null)
   const mapContainerRef = useRef(null)
@@ -263,6 +307,45 @@ function PredictionForm() {
   function handleChange(event) {
     const { name, value, type, checked } = event.target
     setFormData((previous) => ({ ...previous, [name]: type === 'checkbox' ? checked : value }))
+    if (name === 'size_sqft') setSizeNotice(null)
+  }
+
+  // Clamps size_sqft into range on blur, same auto-correct pattern as
+  // completion_year - but UNLIKE completion_year, this shows a brief,
+  // non-blocking notice so the user knows their number was adjusted rather
+  // than silently guessing why it changed.
+  function handleSizeSqftBlur(event) {
+    const { value } = event.target
+    if (value === '') return
+
+    const numericValue = Number(value)
+    let clamped = numericValue
+    if (numericValue < SIZE_SQFT_MIN) clamped = SIZE_SQFT_MIN
+    else if (numericValue > SIZE_SQFT_MAX) clamped = SIZE_SQFT_MAX
+
+    if (clamped !== numericValue) {
+      const reason = clamped === SIZE_SQFT_MIN ? 'minimum realistic value' : 'maximum realistic value'
+      setFormData((previous) => ({ ...previous, size_sqft: String(clamped) }))
+      setSizeNotice(`Size adjusted to ${clamped} sqft (${reason})`)
+    }
+  }
+
+  // Silently clamps completion_year into range on blur, rather than blocking
+  // submission with an error - a future year or one before the training
+  // data's earliest property just gets corrected to the nearest valid year.
+  function handleCompletionYearBlur(event) {
+    const { value } = event.target
+    if (value === '') return
+
+    const currentYear = new Date().getFullYear()
+    const numericValue = Number(value)
+    let clamped = numericValue
+    if (numericValue > currentYear) clamped = currentYear
+    else if (numericValue < COMPLETION_YEAR_MIN) clamped = COMPLETION_YEAR_MIN
+
+    if (clamped !== numericValue) {
+      setFormData((previous) => ({ ...previous, completion_year: String(clamped) }))
+    }
   }
 
   async function handleSubmit(event) {
@@ -270,6 +353,22 @@ function PredictionForm() {
 
     if (formData.latitude === null || formData.longitude === null) {
       setAddressError('Please select an address from the suggestions before submitting.')
+      return
+    }
+
+    // Reject nonsense property attributes before ever hitting the network -
+    // the backend enforces the same bounds independently (defense-in-depth).
+    // size_sqft is deliberately excluded here: it auto-clamps on blur instead
+    // of hard-blocking (see handleSizeSqftBlur), so by the time the user
+    // reaches submit it's already been corrected into range.
+    const fieldValidationErrors = [
+      validateRange(formData.rooms, ROOMS_MIN, ROOMS_MAX, 'Bedrooms'),
+      validateRange(formData.bathroom, BATHROOM_MIN, BATHROOM_MAX, 'Bathrooms'),
+      validateRange(formData.parking, PARKING_MIN, PARKING_MAX, 'Parking spaces'),
+    ].filter(Boolean)
+
+    if (fieldValidationErrors.length > 0) {
+      setSubmitError(fieldValidationErrors.join(' | '))
       return
     }
 
@@ -332,7 +431,11 @@ function PredictionForm() {
         Search for an address, fill in the property details, and get an estimated monthly rent.
       </p>
 
-      <form className="prediction-form" onSubmit={handleSubmit}>
+      {/* noValidate: min/max/required stay as real HTML attributes (semantics,
+          accessibility, spinner clamping), but our own handleSubmit owns the
+          actual submit-blocking and error messaging, not the browser's
+          native validation tooltips. */}
+      <form className="prediction-form" onSubmit={handleSubmit} noValidate>
         <div className="address-section">
           <label className="field-label" htmlFor="address-search">
             Address
@@ -353,116 +456,125 @@ function PredictionForm() {
           {addressError && <p className="error-banner address-error">{addressError}</p>}
         </div>
 
-        <div className="form-grid">
-          <label className="field">
-            <span>Property Type</span>
-            <select
-              name="property_type"
-              value={formData.property_type}
-              onChange={handleChange}
-              required
-            >
-              {PROPERTY_TYPES.map((type) => (
-                <option key={type} value={type}>
-                  {type}
-                </option>
+        <div className="details-columns">
+          <div className="form-grid">
+            <label className="field">
+              <span>Property Type</span>
+              <select
+                name="property_type"
+                value={formData.property_type}
+                onChange={handleChange}
+                required
+              >
+                {PROPERTY_TYPES.map((type) => (
+                  <option key={type} value={type}>
+                    {type}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="field">
+              <span>Size (sqft)</span>
+              <input
+                type="number"
+                name="size_sqft"
+                value={formData.size_sqft}
+                onChange={handleChange}
+                onBlur={handleSizeSqftBlur}
+                min={SIZE_SQFT_MIN}
+                max={SIZE_SQFT_MAX}
+                step="any"
+                required
+              />
+              {sizeNotice && <span className="field-notice">{sizeNotice}</span>}
+            </label>
+
+            <label className="field">
+              <span>Bedrooms (rooms)</span>
+              <input
+                type="number"
+                name="rooms"
+                value={formData.rooms}
+                onChange={handleChange}
+                min={ROOMS_MIN}
+                max={ROOMS_MAX}
+                required
+              />
+            </label>
+
+            <label className="field">
+              <span>Bathrooms</span>
+              <input
+                type="number"
+                name="bathroom"
+                value={formData.bathroom}
+                onChange={handleChange}
+                min={BATHROOM_MIN}
+                max={BATHROOM_MAX}
+                required
+              />
+            </label>
+
+            <label className="field">
+              <span>Parking spaces</span>
+              <input
+                type="number"
+                name="parking"
+                value={formData.parking}
+                onChange={handleChange}
+                min={PARKING_MIN}
+                max={PARKING_MAX}
+                required
+              />
+            </label>
+
+            <label className="field">
+              <span>Furnishing Status</span>
+              <select
+                name="furnished"
+                value={formData.furnished}
+                onChange={handleChange}
+                required
+              >
+                {FURNISHED_OPTIONS.map((option) => (
+                  <option key={option} value={option}>
+                    {option}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="field">
+              <span>Completion Year (optional)</span>
+              <input
+                type="number"
+                name="completion_year"
+                value={formData.completion_year}
+                onChange={handleChange}
+                onBlur={handleCompletionYearBlur}
+                min={COMPLETION_YEAR_MIN}
+                max={new Date().getFullYear()}
+                placeholder="e.g. 2018"
+              />
+            </label>
+          </div>
+
+          <div className="facilities-section">
+            <h3>Facilities</h3>
+            <div className="facilities-grid">
+              {FACILITY_FIELDS.map(([key, label]) => (
+                <label className="facility-checkbox" key={key}>
+                  <input
+                    type="checkbox"
+                    name={key}
+                    checked={formData[key]}
+                    onChange={handleChange}
+                  />
+                  <span>{label}</span>
+                </label>
               ))}
-            </select>
-          </label>
-
-          <label className="field">
-            <span>Size (sqft)</span>
-            <input
-              type="number"
-              name="size_sqft"
-              value={formData.size_sqft}
-              onChange={handleChange}
-              min="1"
-              step="any"
-              required
-            />
-          </label>
-
-          <label className="field">
-            <span>Bedrooms (rooms)</span>
-            <input
-              type="number"
-              name="rooms"
-              value={formData.rooms}
-              onChange={handleChange}
-              min="0"
-              required
-            />
-          </label>
-
-          <label className="field">
-            <span>Bathrooms</span>
-            <input
-              type="number"
-              name="bathroom"
-              value={formData.bathroom}
-              onChange={handleChange}
-              min="0"
-              required
-            />
-          </label>
-
-          <label className="field">
-            <span>Parking spaces</span>
-            <input
-              type="number"
-              name="parking"
-              value={formData.parking}
-              onChange={handleChange}
-              min="0"
-              required
-            />
-          </label>
-
-          <label className="field">
-            <span>Furnishing Status</span>
-            <select
-              name="furnished"
-              value={formData.furnished}
-              onChange={handleChange}
-              required
-            >
-              {FURNISHED_OPTIONS.map((option) => (
-                <option key={option} value={option}>
-                  {option}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label className="field">
-            <span>Completion Year (optional)</span>
-            <input
-              type="number"
-              name="completion_year"
-              value={formData.completion_year}
-              onChange={handleChange}
-              min="1950"
-              max={new Date().getFullYear()}
-              placeholder="e.g. 2018"
-            />
-          </label>
-        </div>
-
-        <div className="facilities-section">
-          <h3>Facilities</h3>
-          <div className="facilities-grid">
-            {FACILITY_FIELDS.map(([key, label]) => (
-              <label className="facility-checkbox" key={key}>
-                <input
-                  type="checkbox"
-                  name={key}
-                  checked={formData[key]}
-                  onChange={handleChange}
-                />
-                <span>{label}</span>
-              </label>
-            ))}
+            </div>
           </div>
         </div>
 
@@ -490,14 +602,16 @@ function PredictionForm() {
             <li>Region: {prediction.region}</li>
           </ul>
 
-          <div className="amenities-grid">
+          <div className="amenities-list">
             {prediction.amenities.map((amenity) => (
-              <div className="amenity-card" key={amenity.type}>
-                <span className="amenity-label">
-                  {AMENITY_LABELS[amenity.type] ?? amenity.type}
-                  {typeof amenity.count === 'number' &&
-                    ` (${formatAmenityCount(amenity.count)} nearby)`}
-                </span>
+              <div className="amenity-row" key={amenity.type}>
+                <div className="amenity-row-header">
+                  <span className={`amenity-dot amenity-dot--${amenity.type}`} />
+                  <span className="amenity-label">{AMENITY_LABELS[amenity.type] ?? amenity.type}</span>
+                  {typeof amenity.count === 'number' && (
+                    <span className="amenity-count">{formatAmenityCount(amenity.count)} nearby</span>
+                  )}
+                </div>
                 <ol className="amenity-results">
                   {amenity.results.map((result, index) => (
                     <li key={`${result.name}-${index}`}>
