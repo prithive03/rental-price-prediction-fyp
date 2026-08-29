@@ -26,6 +26,8 @@
   --error: #f87171;
   --error-bg: rgba(248, 113, 113, 0.12);
   --error-border: rgba(248, 113, 113, 0.35);
+  --positive: #34d399;
+  --positive-bg: rgba(52, 211, 153, 0.12);
   --info: #7dd3fc;
   --info-bg: rgba(56, 189, 248, 0.12);
   --info-border: rgba(125, 211, 252, 0.35);
@@ -478,4 +480,101 @@
   font-size: 13.5px;
   color: var(--text);
   flex-shrink: 0;
+}
+
+/* --- Why this price? (SHAP explanation) --- */
+
+.explanation-section {
+  margin-top: 32px;
+  padding-top: 28px;
+  border-top: 1px solid var(--border);
+  text-align: left;
+}
+
+.explanation-section h3 {
+  margin: 0 0 6px;
+  font-size: 17px;
+  font-weight: 700;
+  font-family: var(--font-sans);
+  color: var(--text-h);
+}
+
+.explanation-subtitle {
+  margin: 0 0 16px;
+  font-size: 13.5px;
+  color: var(--text);
+}
+
+/* Dashed border deliberately distinguishes this as a reference point, not
+   one of the ranked factor rows below it. */
+.explanation-base {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 18px;
+  margin-bottom: 12px;
+  border-radius: 12px;
+  border: 1px dashed var(--border);
+  font-size: 14px;
+}
+
+.explanation-base-label {
+  color: var(--text);
+}
+
+.explanation-base-value {
+  color: var(--text-h);
+  font-weight: 700;
+}
+
+.explanation-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.explanation-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 18px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.explanation-indicator {
+  font-size: 12px;
+  flex-shrink: 0;
+  width: 18px;
+  text-align: center;
+}
+
+.explanation-indicator--increased {
+  color: var(--positive);
+}
+
+.explanation-indicator--decreased {
+  color: var(--error);
+}
+
+.explanation-feature {
+  flex: 1;
+  font-size: 14.5px;
+  color: var(--text-h);
+}
+
+.explanation-amount {
+  font-size: 14.5px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.explanation-amount--increased {
+  color: var(--positive);
+}
+
+.explanation-amount--decreased {
+  color: var(--error);
 }

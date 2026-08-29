@@ -623,6 +623,34 @@ function PredictionForm() {
               </div>
             ))}
           </div>
+
+          {prediction.explanation && prediction.explanation.top_features.length > 0 && (
+            <div className="explanation-section">
+              <h3>Why this price?</h3>
+              <p className="explanation-subtitle">
+                These are the top factors that influenced this specific prediction.
+              </p>
+              <div className="explanation-base">
+                <span className="explanation-base-label">Baseline (average property)</span>
+                <span className="explanation-base-value">
+                  RM {formatCurrency(prediction.explanation.base_value)}
+                </span>
+              </div>
+              <div className="explanation-list">
+                {prediction.explanation.top_features.map((item, index) => (
+                  <div className="explanation-row" key={`${item.feature}-${index}`}>
+                    <span className={`explanation-indicator explanation-indicator--${item.effect}`}>
+                      {item.effect === 'increased' ? '▲' : '▼'}
+                    </span>
+                    <span className="explanation-feature">{item.feature}</span>
+                    <span className={`explanation-amount explanation-amount--${item.effect}`}>
+                      {item.effect === 'increased' ? '+' : '−'}RM {formatCurrency(Math.abs(item.shap_value))}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

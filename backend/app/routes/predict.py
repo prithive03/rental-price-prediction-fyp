@@ -34,6 +34,7 @@ from typing import Optional
 import googlemaps
 import joblib
 import pandas as pd
+import shap
 from dotenv import load_dotenv
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
@@ -49,6 +50,13 @@ MODELS_DIR = Path(__file__).resolve().parent.parent / "models"
 model = joblib.load(MODELS_DIR / "xgboost_rental_model_v4.pkl")
 scaler = joblib.load(MODELS_DIR / "scaler_v4.pkl")
 feature_columns = joblib.load(MODELS_DIR / "feature_columns_v4.pkl")
+
+# SHAP TreeExplainer for the loaded model, built once at import time (building
+# the explainer is the relatively expensive part; computing shap_values() for
+# a single request's row afterwards is cheap). Used only to explain individual
+# predictions after the fact - see explain_prediction() - never to compute
+# predicted_rent itself.
+explainer = shap.TreeExplainer(model)
 
 # --- Load the Google Maps client once, at import time ---
 load_dotenv()
@@ -665,6 +673,109 @@ def build_feature_row(request: PredictionRequest, region: str, amenities: dict) 
     return pd.DataFrame([row], columns=feature_columns)
 
 
+# Human-readable labels for every column in feature_columns_v4.pkl, used only
+# to translate raw SHAP output into something a non-technical user can read
+# in the "explanation" field. Purely a display mapping - has no effect on the
+# feature vector or the prediction itself.
+FEATURE_LABELS = {
+    "completion_year": "Completion year",
+    "rooms": "Number of bedrooms",
+    "parking": "Number of parking spaces",
+    "bathroom": "Number of bathrooms",
+    "size": "Property size (sqft)",
+    "latitude": "Latitude (location)",
+    "longitude": "Longitude (location)",
+    "has_security": "Security",
+    "has_parking": "Parking facility",
+    "has_playground": "Playground",
+    "has_swimming_pool": "Swimming pool",
+    "has_gymnasium": "Gymnasium",
+    "has_lift": "Lift",
+    "has_minimart": "Minimart",
+    "has_barbeque_area": "Barbeque area",
+    "has_jogging_track": "Jogging track",
+    "has_multipurpose_hall": "Multipurpose hall",
+    "has_sauna": "Sauna",
+    "has_tennis_court": "Tennis court",
+    "has_squash_court": "Squash court",
+    "has_club_house": "Club house",
+    "has_cooking_allowed": "Cooking allowed",
+    "has_air-cond": "Air conditioning",
+    "has_near_ktm_lrt": "Near KTM/LRT station",
+    "has_washing_machine": "Washing machine",
+    "has_internet": "Internet access",
+    "dist_to_transit_km": "Distance to nearest transit station",
+    "dist_to_school_km": "Distance to nearest school",
+    "dist_to_convenience_km": "Distance to nearest convenience store",
+    "dist_to_mall_km": "Distance to nearest mall",
+    "mall_count": "Number of malls nearby",
+    "dist_to_hospital_km": "Distance to nearest hospital",
+    "hospital_count": "Number of hospitals/clinics nearby",
+    "property_type_Condominium": "Property type: Condominium",
+    "property_type_Duplex": "Property type: Duplex",
+    "property_type_Flat": "Property type: Flat",
+    "property_type_Others": "Property type: Others",
+    "property_type_Service Residence": "Property type: Service Residence",
+    "property_type_Soho": "Property type: Soho",
+    "property_type_Studio": "Property type: Studio",
+    "property_type_Townhouse Condo": "Property type: Townhouse Condo",
+    "furnished_Not Furnished": "Furnishing status: Not Furnished",
+    "furnished_Partially Furnished": "Furnishing status: Partially Furnished",
+    "region_Selangor": "Region: Selangor",
+}
+
+# How many top features (by absolute SHAP value) to return per prediction.
+EXPLANATION_TOP_N = 5
+
+# One-hot column groups (property_type_*, furnished_*, region_*): each column
+# in a group is only meaningful when it's the ONE category actually selected
+# for this request (value == 1). The other columns in the same group are 0 -
+# "this wasn't a Studio", "this isn't in Selangor" - and showing their SHAP
+# contribution in the explanation reads as if that unselected category were
+# relevant to this specific property, which is misleading. See
+# explain_prediction() for how this is enforced (including the case where the
+# user picked the dropped drop_first=True baseline - Apartment / Fully
+# Furnished / Kuala Lumpur - which has no column at all, so every column in
+# that group is 0 and the entire group is excluded).
+ONE_HOT_PREFIXES = ("property_type_", "furnished_", "region_")
+
+
+def explain_prediction(feature_row: pd.DataFrame) -> dict:
+    """
+    Computes SHAP values for this specific request's feature vector (the same
+    one already used for the prediction) and returns:
+      - base_value: the model's average/baseline prediction (explainer.
+        expected_value), the reference point every SHAP value is relative to.
+      - top_features: the top EXPLANATION_TOP_N most influential features by
+        absolute SHAP value (after excluding non-selected one-hot categories,
+        see ONE_HOT_PREFIXES), each with a human-readable label, the signed
+        SHAP value (rounded to 2dp), and whether it pushed the predicted rent
+        up or down.
+    """
+    shap_values = explainer.shap_values(feature_row)[0]
+    row_values = feature_row.iloc[0]
+
+    contributions = []
+    for col, value in zip(feature_columns, shap_values):
+        if col.startswith(ONE_HOT_PREFIXES) and row_values[col] != 1:
+            continue
+        contributions.append({"column": col, "shap_value": float(value)})
+
+    contributions.sort(key=lambda item: abs(item["shap_value"]), reverse=True)
+
+    return {
+        "base_value": round(float(explainer.expected_value), 2),
+        "top_features": [
+            {
+                "feature": FEATURE_LABELS.get(item["column"], item["column"]),
+                "shap_value": round(item["shap_value"], 2),
+                "effect": "increased" if item["shap_value"] > 0 else "decreased",
+            }
+            for item in contributions[:EXPLANATION_TOP_N]
+        ],
+    }
+
+
 @router.post("/predict")
 def predict_rent(request: PredictionRequest, db: Session = Depends(get_db)):
     # 1. Confirm the point is within the supported region
@@ -678,6 +789,11 @@ def predict_rent(request: PredictionRequest, db: Session = Depends(get_db)):
     predicted_rent = float(model.predict(feature_row)[0])
     predicted_rent_low = predicted_rent - MODEL_RMSE
     predicted_rent_high = predicted_rent + MODEL_RMSE
+
+    # 3b. Explain this specific prediction via SHAP - purely additive, run
+    # after the prediction above and computed from that same feature_row, so
+    # it can never influence predicted_rent/predicted_rent_low/predicted_rent_high.
+    explanation = explain_prediction(feature_row)
 
     # 4. Log this prediction request
     session_id = str(uuid.uuid4())
@@ -710,5 +826,6 @@ def predict_rent(request: PredictionRequest, db: Session = Depends(get_db)):
             }
             for spec in AMENITY_SPECS
         ],
+        "explanation": explanation,
         "session_id": session_id,
     }
