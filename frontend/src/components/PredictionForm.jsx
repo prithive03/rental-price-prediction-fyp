@@ -258,6 +258,11 @@ function PredictionForm() {
     const autocompleteElement = document.createElement('gmp-place-autocomplete')
     autocompleteElement.placeholder = 'Search for an address in Kuala Lumpur or Selangor...'
     autocompleteElement.includedRegionCodes = ['my']
+    // The "Address" label can't use a native <label for> association, since
+    // the actual interactive control here is this custom element (created
+    // imperatively, not a real <input>/<select> React renders) - aria-labelledby
+    // is the correct way to associate a label with a non-native form widget.
+    autocompleteElement.setAttribute('aria-labelledby', 'address-search-label')
     autocompleteContainer.appendChild(autocompleteElement)
 
     async function handleSelect({ placePrediction }) {
@@ -437,7 +442,7 @@ function PredictionForm() {
           native validation tooltips. */}
       <form className="prediction-form" onSubmit={handleSubmit} noValidate>
         <div className="address-section">
-          <label className="field-label" htmlFor="address-search">
+          <label className="field-label" id="address-search-label">
             Address
           </label>
 
@@ -449,7 +454,7 @@ function PredictionForm() {
           )}
           {mapsStatus === 'loading' && <p className="status-message">Loading map...</p>}
 
-          <div id="address-search" ref={autocompleteContainerRef} className="autocomplete-container" />
+          <div ref={autocompleteContainerRef} className="autocomplete-container" />
           <div ref={mapContainerRef} className="map-container" />
 
           {formData.address && <p className="selected-address">Selected: {formData.address}</p>}

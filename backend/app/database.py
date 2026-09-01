@@ -25,8 +25,14 @@ DATABASE_URL = (
     f"mysql+pymysql://{MYSQL_USER}:{MYSQL_PASSWORD}@{MYSQL_HOST}:{MYSQL_PORT}/{MYSQL_DB}"
 )
 
-# The engine manages the actual connection pool to MySQL
-engine = create_engine(DATABASE_URL)
+# The engine manages the actual connection pool to MySQL.
+# pool_pre_ping=True: test each pooled connection with a lightweight "SELECT 1"
+# immediately before handing it out, and transparently reconnect if MySQL has
+# silently closed it - avoids crashing requests with "MySQL server has gone
+# away" after the server has been idle. pool_recycle=3600: proactively retire
+# and replace any connection older than 1 hour, as extra protection against
+# MySQL's own wait_timeout closing long-idle connections from under us.
+engine = create_engine(DATABASE_URL, pool_pre_ping=True, pool_recycle=3600)
 
 # Each instance of SessionLocal will be a new database session/conversation
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
